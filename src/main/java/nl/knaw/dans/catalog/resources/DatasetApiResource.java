@@ -270,7 +270,12 @@ public class DatasetApiResource implements DatasetApi {
 
     private Path writeRestoreScript(String sql, String fileName) throws IOException {
         Files.createDirectories(restoreScriptsDirectory);
-        var target = restoreScriptsDirectory.resolve(fileName);
+        var directory = restoreScriptsDirectory.normalize();
+        var target = directory.resolve(fileName).normalize();
+        // The file name is derived from the NBN in the request; make sure it cannot point outside the restore scripts directory
+        if (!target.startsWith(directory) || !directory.equals(target.getParent())) {
+            throw new IllegalArgumentException("Invalid restore script file name: " + fileName);
+        }
         Files.writeString(target, sql, StandardOpenOption.CREATE_NEW);
         return target;
     }
