@@ -15,9 +15,118 @@
  */
 package nl.knaw.dans.catalog.core;
 
-import java.time.format.DateTimeFormatter;
+import nl.knaw.dans.convert.jpa.SwordTokenConverter;
+import nl.knaw.dans.convert.jpa.UrnUuidConverter;
 
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
+
+/**
+ * Generates SQL scripts that restore deleted records of the catalog. The scripts are meant for PostgreSQL. They look up the dataset by its NBN rather
+ * than by its database id, because a restored dataset gets a new id. Values of columns with a JPA converter are written as the converter stores them
+ * in the database.
+ */
 public class SqlRestoreGenerator {
+    private static final SwordTokenConverter swordTokenConverter = new SwordTokenConverter();
+    private static final UrnUuidConverter urnUuidConverter = new UrnUuidConverter();
+
+    /**
+     * Generates a script that restores a deleted version export, with its file metas.
+     *
+     * @param dataset        the dataset of the version export
+     * @param export         the deleted version export
+     * @param includeDataset whether the dataset was deleted as well and must be restored first
+     * @return the SQL script
+     */
+    public static String generateRestoreSql(Dataset dataset, DatasetVersionExport export, boolean includeDataset) {
+        var sql = new StringBuilder();
+        sql.append("BEGIN;\n\n");
+        if (includeDataset) {
+            appendDatasetInsert(sql, dataset);
+        }
+        appendVersionExportInsert(sql, dataset, export);
+        sql.append("COMMIT;\n");
+        return sql.toString();
+    }
+
+    /**
+     * Generates a script that restores a deleted dataset, with all its version exports and their file metas.
+     *
+     * @param dataset the deleted dataset
+     * @return the SQL script
+     */
+    public static String generateRestoreSql(Dataset dataset) {
+        var sql = new StringBuilder();
+        sql.append("BEGIN;\n\n");
+        appendDatasetInsert(sql, dataset);
+        dataset.getDatasetVersionExports().stream()
+            .sorted(Comparator.comparing(DatasetVersionExport::getOcflObjectVersionNumber, Comparator.nullsFirst(Comparator.naturalOrder())))
+            .forEach(export -> appendVersionExportInsert(sql, dataset, export));
+        sql.append("COMMIT;\n");
+        return sql.toString();
+    }
+
+    private static void appendDatasetInsert(StringBuilder sql, Dataset dataset) {
+        sql.append("INSERT INTO dataset (nbn, dataverse_pid, sword_token, data_supplier, ocfl_storage_root) VALUES (\n");
+        sql.append("  ").append(escape(dataset.getNbn())).append(",\n");
+        sql.append("  ").append(escape(dataset.getDataversePid())).append(",\n");
+        sql.append("  ").append(escape(swordTokenConverter.convertToDatabaseColumn(dataset.getSwordToken()))).append(",\n");
+        sql.append("  ").append(escape(dataset.getDataSupplier())).append(",\n");
+        sql.append("  ").append(escape(dataset.getOcflStorageRoot())).append("\n");
+        sql.append(");\n\n");
+    }
+
+    private static void appendVersionExportInsert(StringBuilder sql, Dataset dataset, DatasetVersionExport export) {
+        var hasFileMetas = export.getFileMetas() != null && !export.getFileMetas().isEmpty();
+        var indent = hasFileMetas ? "  " : "";
+
+        if (hasFileMetas) {
+            sql.append("WITH new_export AS (\n");
+        }
+        sql.append(indent).append(
+            "INSERT INTO dataset_version_export (dataset_id, bag_id, ocfl_object_version_number, created_timestamp, archived_timestamp, title, "
+                + "dataverse_pid_version, other_id, other_id_version, metadata, deaccessioned, exporter, exporter_version, skeleton_record) VALUES (\n");
+        sql.append(indent).append("  (SELECT id FROM dataset WHERE nbn = ").append(escape(dataset.getNbn())).append("),\n");
+        sql.append(indent).append("  ")
+            .append(export.getBagId() != null ? escape(urnUuidConverter.convertToDatabaseColumn(export.getBagId())) : "NULL").append(",\n");
+        sql.append(indent).append("  ").append(format(export.getOcflObjectVersionNumber())).append(",\n");
+        sql.append(indent).append("  ").append(format(export.getCreatedTimestamp())).append(",\n");
+        sql.append(indent).append("  ").append(format(export.getArchivedTimestamp())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getTitle())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getDataversePidVersion())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getOtherId())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getOtherIdVersion())).append(",\n");
+        if (export.getMetadata() == null) {
+            sql.append(indent).append("  NULL,\n");
+        }
+        else {
+            sql.append(indent).append("  lo_from_bytea(0, convert_to(").append(escape(export.getMetadata())).append(", 'UTF8')),\n");
+        }
+        sql.append(indent).append("  ").append(format(export.getDeaccessioned())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getExporter())).append(",\n");
+        sql.append(indent).append("  ").append(escape(export.getExporterVersion())).append(",\n");
+        sql.append(indent).append("  ").append(format(export.getSkeletonRecord())).append("\n");
+
+        if (!hasFileMetas) {
+            sql.append(");\n\n");
+            return;
+        }
+
+        sql.append("  ) RETURNING id\n");
+        sql.append(")\n");
+        sql.append("INSERT INTO file_meta (version_export_id, filepath, file_uri, byte_size, sha1sum) VALUES\n");
+        var fileMetas = export.getFileMetas();
+        for (int i = 0; i < fileMetas.size(); i++) {
+            var fileMeta = fileMetas.get(i);
+            sql.append("  ((SELECT id FROM new_export), ");
+            sql.append(escape(fileMeta.getFilepath())).append(", ");
+            sql.append(fileMeta.getFileUri() != null ? escape(fileMeta.getFileUri().toString()) : "NULL").append(", ");
+            sql.append(format(fileMeta.getByteSize())).append(", ");
+            sql.append(escape(fileMeta.getSha1sum())).append(")");
+            sql.append(i < fileMetas.size() - 1 ? ",\n" : ";\n\n");
+        }
+    }
 
     private static String escape(String value) {
         if (value == null) {
@@ -40,94 +149,10 @@ public class SqlRestoreGenerator {
         return value.toString();
     }
 
-    public static String generateRestoreSql(Dataset dataset, DatasetVersionExport export, boolean includeDataset) {
-        StringBuilder sql = new StringBuilder();
-        sql.append("BEGIN;\n\n");
-
-        boolean hasFileMetas = export.getFileMetas() != null && !export.getFileMetas().isEmpty();
-
-        if (includeDataset || hasFileMetas) {
-            sql.append("WITH ");
+    private static String format(OffsetDateTime value) {
+        if (value == null) {
+            return "NULL";
         }
-
-        if (includeDataset) {
-            sql.append("new_dataset AS (\n");
-            sql.append("  INSERT INTO dataset (nbn, dataverse_pid, sword_token, data_supplier, ocfl_storage_root) VALUES (\n");
-            sql.append("    ").append(escape(dataset.getNbn())).append(",\n");
-            sql.append("    ").append(escape(dataset.getDataversePid())).append(",\n");
-            sql.append("    ").append(escape(dataset.getSwordToken())).append(",\n");
-            sql.append("    ").append(escape(dataset.getDataSupplier())).append(",\n");
-            sql.append("    ").append(escape(dataset.getOcflStorageRoot())).append("\n");
-            sql.append("  ) RETURNING id\n");
-            sql.append(")");
-            
-            if (hasFileMetas) {
-                sql.append(",\n");
-            } else {
-                sql.append("\n");
-            }
-        }
-
-        if (hasFileMetas) {
-            sql.append("new_export AS (\n");
-        }
-
-        String indent = hasFileMetas ? "  " : "";
-
-        sql.append(indent).append("INSERT INTO dataset_version_export (dataset_id, bag_id, ocfl_object_version_number, created_timestamp, archived_timestamp, title, dataverse_pid_version, other_id, other_id_version, metadata, deaccessioned, exporter, exporter_version, skeleton_record) VALUES (\n");
-        
-        if (includeDataset) {
-            sql.append(indent).append("  (SELECT id FROM new_dataset),\n");
-        } else {
-            sql.append(indent).append("  ").append(dataset.getId()).append(",\n");
-        }
-
-        sql.append(indent).append("  ").append(export.getBagId() != null ? escape(export.getBagId().toString()) : "NULL").append(",\n");
-        sql.append(indent).append("  ").append(format(export.getOcflObjectVersionNumber())).append(",\n");
-        sql.append(indent).append("  ").append(export.getCreatedTimestamp() != null ? escape(export.getCreatedTimestamp().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)) : "NULL").append(",\n");
-        sql.append(indent).append("  ").append(export.getArchivedTimestamp() != null ? escape(export.getArchivedTimestamp().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)) : "NULL").append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getTitle())).append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getDataversePidVersion())).append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getOtherId())).append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getOtherIdVersion())).append(",\n");
-        
-        if (export.getMetadata() == null) {
-            sql.append(indent).append("  NULL,\n");
-        } else {
-            sql.append(indent).append("  lo_from_bytea(0, convert_to(").append(escape(export.getMetadata())).append(", 'UTF8')),\n");
-        }
-        
-        sql.append(indent).append("  ").append(format(export.getDeaccessioned())).append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getExporter())).append(",\n");
-        sql.append(indent).append("  ").append(escape(export.getExporterVersion())).append(",\n");
-        sql.append(indent).append("  ").append(format(export.getSkeletonRecord())).append("\n");
-
-        if (hasFileMetas) {
-            sql.append(indent).append(") RETURNING id\n");
-            sql.append(")\n");
-            
-            sql.append("INSERT INTO file_meta (version_export_id, filepath, file_uri, byte_size, sha1sum) VALUES \n");
-            
-            java.util.List<FileMeta> metas = new java.util.ArrayList<>(export.getFileMetas());
-            for (int i = 0; i < metas.size(); i++) {
-                FileMeta fm = metas.get(i);
-                sql.append("  ((SELECT id FROM new_export), ");
-                sql.append(escape(fm.getFilepath())).append(", ");
-                sql.append(fm.getFileUri() != null ? escape(fm.getFileUri().toString()) : "NULL").append(", ");
-                sql.append(format(fm.getByteSize())).append(", ");
-                sql.append(escape(fm.getSha1sum())).append(")");
-                if (i < metas.size() - 1) {
-                    sql.append(",\n");
-                } else {
-                    sql.append(";\n\n");
-                }
-            }
-        } else {
-            sql.append(indent).append(");\n\n");
-        }
-
-        sql.append("COMMIT;\n");
-
-        return sql.toString();
+        return escape(value.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
     }
 }

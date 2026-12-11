@@ -22,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import nl.knaw.dans.catalog.Conversions;
 import nl.knaw.dans.catalog.api.DatasetDto;
+import nl.knaw.dans.catalog.api.DeleteResultDto;
 import nl.knaw.dans.catalog.api.VersionExportDto;
 import nl.knaw.dans.catalog.core.Dataset;
 import nl.knaw.dans.catalog.core.DatasetVersionExport;
@@ -39,6 +40,7 @@ import javax.ws.rs.core.Response.Status;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -53,9 +55,11 @@ public class DatasetApiResource implements DatasetApi {
 
     @NonNull
     private final DatasetDao datasetDao;
-    
+
     @NonNull
     private final Path restoreScriptsDirectory;
+
+    private final boolean deletionEnabled;
 
     @Override
     @UnitOfWork
@@ -105,7 +109,8 @@ public class DatasetApiResource implements DatasetApi {
         var latestDatasetVersionExportOptional = dataset.getDatasetVersionExports().stream()
             .max(Comparator.comparing(DatasetVersionExport::getOcflObjectVersionNumber));
 
-        if (latestDatasetVersionExportOptional.isPresent() && latestDatasetVersionExportOptional.get().getOcflObjectVersionNumber() + 1 != versionExportDto.getOcflObjectVersionNumber()) {
+        if (latestDatasetVersionExportOptional.isPresent()
+            && latestDatasetVersionExportOptional.get().getOcflObjectVersionNumber() + 1 != versionExportDto.getOcflObjectVersionNumber()) {
             return Response.status(Status.CONFLICT).entity("ocflVersionNumber must be one higher than latest existing version's").build();
         }
         var versionExport = conversions.convert(versionExportDto);
@@ -185,7 +190,35 @@ public class DatasetApiResource implements DatasetApi {
 
     @Override
     @UnitOfWork
+    public Response deleteDataset(String nbn) {
+        if (!deletionEnabled) {
+            return deletionDisabledResponse();
+        }
+        var datasetOptional = datasetDao.findByNbn(nbn);
+        if (datasetOptional.isEmpty()) {
+            return Response.status(Response.Status.NOT_FOUND).entity("Dataset not found").build();
+        }
+        var dataset = datasetOptional.get();
+        Path restoreScript;
+        try {
+            restoreScript = writeRestoreScript(SqlRestoreGenerator.generateRestoreSql(dataset),
+                String.format("restore_%s_%s.sql", safeFileNamePart(nbn), timestamp()));
+        }
+        catch (IOException e) {
+            log.error("Failed to write restore script for dataset {}", nbn, e);
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity("Failed to write restore script").build();
+        }
+        datasetDao.delete(dataset);
+        log.info("Deleted dataset {} with {} version export(s); restore script: {}", nbn, dataset.getDatasetVersionExports().size(), restoreScript);
+        return Response.ok(new DeleteResultDto().restoreScript(restoreScript.toString())).build();
+    }
+
+    @Override
+    @UnitOfWork
     public Response deleteVersionExport(String nbn, Integer ocflObjectVersion, Boolean force) {
+        if (!deletionEnabled) {
+            return deletionDisabledResponse();
+        }
         var datasetOptional = datasetDao.findByNbn(nbn);
         if (datasetOptional.isEmpty()) {
             return Response.status(Response.Status.NOT_FOUND).entity("Dataset not found").build();
@@ -197,41 +230,56 @@ public class DatasetApiResource implements DatasetApi {
         if (datasetVersionExportOptional.isEmpty()) {
             return Response.status(Response.Status.NOT_FOUND).entity("DatasetVersionExport not found").build();
         }
-        
+
         var latestVersion = dataset.getDatasetVersionExports().stream()
             .map(DatasetVersionExport::getOcflObjectVersionNumber)
             .max(Integer::compareTo)
             .orElse(0);
-            
+
         if (!ocflObjectVersion.equals(latestVersion) && !Boolean.TRUE.equals(force)) {
             return Response.status(Response.Status.BAD_REQUEST).entity("Cannot delete non-latest version export without force").build();
         }
 
         var datasetVersionExport = datasetVersionExportOptional.get();
-
-        boolean deleteDataset = dataset.getDatasetVersionExports().size() == 1;
-
-        String sql = SqlRestoreGenerator.generateRestoreSql(dataset, datasetVersionExport, deleteDataset);
-        
+        var deleteDataset = dataset.getDatasetVersionExports().size() == 1;
+        var sql = SqlRestoreGenerator.generateRestoreSql(dataset, datasetVersionExport, deleteDataset);
+        Path restoreScript;
         try {
-            Files.createDirectories(restoreScriptsDirectory);
-            String safeNbn = nbn.replaceAll("[^A-Za-z0-9._-]", "_");
-            String timestamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS").format(LocalDateTime.now());
-            String filename = String.format("restore_%s_%d_%s.sql", safeNbn, ocflObjectVersion, timestamp);
-            var target = restoreScriptsDirectory.resolve(filename);
-            Files.writeString(target, sql, java.nio.file.StandardOpenOption.CREATE_NEW);
-        } catch (IOException e) {
-            log.error("Failed to write restore script", e);
+            restoreScript = writeRestoreScript(sql, String.format("restore_%s_%d_%s.sql", safeFileNamePart(nbn), ocflObjectVersion, timestamp()));
+        }
+        catch (IOException e) {
+            log.error("Failed to write restore script for version export {} {}", nbn, ocflObjectVersion, e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity("Failed to write restore script").build();
         }
 
         if (deleteDataset) {
             datasetDao.delete(dataset);
-        } else {
+        }
+        else {
             dataset.getDatasetVersionExports().remove(datasetVersionExport);
             datasetDao.save(dataset);
         }
+        log.info("Deleted version export {} {}{}; restore script: {}", nbn, ocflObjectVersion, deleteDataset ? " and its dataset" : "",
+            restoreScript);
+        return Response.ok(new DeleteResultDto().restoreScript(restoreScript.toString())).build();
+    }
 
-        return Response.noContent().build();
+    private Response deletionDisabledResponse() {
+        return Response.status(Response.Status.FORBIDDEN).entity("Deletion is disabled in the configuration of the service").build();
+    }
+
+    private Path writeRestoreScript(String sql, String fileName) throws IOException {
+        Files.createDirectories(restoreScriptsDirectory);
+        var target = restoreScriptsDirectory.resolve(fileName);
+        Files.writeString(target, sql, StandardOpenOption.CREATE_NEW);
+        return target;
+    }
+
+    private static String safeFileNamePart(String value) {
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    private static String timestamp() {
+        return DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS").format(LocalDateTime.now());
     }
 }

@@ -23,7 +23,6 @@ import lombok.EqualsAndHashCode;
 
 import javax.validation.Valid;
 import javax.validation.constraints.NotNull;
-
 import java.nio.file.Path;
 
 @Data
@@ -35,4 +34,6 @@ public class DdVaultCatalogConfig extends Configuration {
 
     @NotNull
     private Path restoreScriptsDirectory;
+
+    private boolean deletionEnabled = false;
 }
