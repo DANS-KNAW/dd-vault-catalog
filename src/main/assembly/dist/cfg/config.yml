@@ -34,7 +34,11 @@ database:
     hibernate.dialect: 'org.hibernate.dialect.PostgreSQL95Dialect'
     hibernate.hbm2ddl.auto: update
 
-# Directory where to store the restore SQL scripts for deleted version exports
+# Whether datasets and version exports may be deleted through the API (DELETE /dataset/{nbn} and DELETE /dataset/{nbn}/versionExport/{ocflObjectVersionNumber}).
+# If false, these requests are refused with 403 Forbidden.
+deletionEnabled: false
+
+# Directory where to store the SQL scripts that restore deleted datasets and version exports. A script is written before the records are deleted.
 restoreScriptsDirectory: /var/opt/dans.knaw.nl/tmp/db-backups/vault-catalog-restore-scripts
 
 logging:

@@ -18,6 +18,7 @@ database:
   user: dd_vault_catalog_local_test
   password: dd_vault_catalog_local_test
 
+deletionEnabled: true
 restoreScriptsDirectory: data/restore-scripts
 
 #database:
