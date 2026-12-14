@@ -35,6 +35,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -73,6 +74,7 @@ public class DatasetApiResourceDeleteTest {
 
         assertThat(response.getStatus()).isEqualTo(403);
         verify(datasetDao, never()).delete(any());
+        verify(datasetDao, never()).deleteMetadataLargeObjects(any());
         assertThat(restoreScriptsDir).doesNotExist();
     }
 
@@ -84,6 +86,7 @@ public class DatasetApiResourceDeleteTest {
 
         assertThat(response.getStatus()).isEqualTo(404);
         verify(datasetDao, never()).delete(any());
+        verify(datasetDao, never()).deleteMetadataLargeObjects(any());
     }
 
     @Test
@@ -99,6 +102,7 @@ public class DatasetApiResourceDeleteTest {
         var sql = Files.readString(restoreScript);
         assertThat(sql).contains("INSERT INTO dataset (");
         assertThat(sql.split("INSERT INTO dataset_version_export", -1)).hasSize(3);
+        verify(datasetDao).deleteMetadataLargeObjects(dataset.getDatasetVersionExports());
         verify(datasetDao).delete(dataset);
     }
 
@@ -112,6 +116,7 @@ public class DatasetApiResourceDeleteTest {
 
         assertThat(response.getStatus()).isEqualTo(500);
         verify(datasetDao, never()).delete(any());
+        verify(datasetDao, never()).deleteMetadataLargeObjects(any());
     }
 
     @Test
@@ -125,6 +130,7 @@ public class DatasetApiResourceDeleteTest {
         assertThat(dataset.getDatasetVersionExports()).hasSize(2);
         verify(datasetDao, never()).save(any());
         verify(datasetDao, never()).delete(any());
+        verify(datasetDao, never()).deleteMetadataLargeObjects(any());
         assertThat(restoreScriptsDir).doesNotExist();
     }
 
@@ -142,6 +148,8 @@ public class DatasetApiResourceDeleteTest {
         assertThat(sql).doesNotContain("INSERT INTO dataset (");
         assertThat(sql).contains("INSERT INTO dataset_version_export");
         assertThat(dataset.getDatasetVersionExports()).extracting(DatasetVersionExport::getOcflObjectVersionNumber).containsExactly(1);
+        verify(datasetDao).deleteMetadataLargeObjects(
+            argThat(exports -> exports.size() == 1 && exports.iterator().next().getOcflObjectVersionNumber() == 2));
         verify(datasetDao).save(dataset);
     }
 

@@ -46,6 +46,10 @@ letters, digits, `.`, `_` and `-` replaced by `_`), the OCFL object version numb
 
 The service also logs the path of each restore script it writes.
 
+The metadata of a version export is stored as a PostgreSQL large object; the table only contains its OID. When deleting a version export, the service
+also removes this large object (with `lo_unlink`), in the same transaction, so that the metadata does not stay behind in the database. The restore script
+contains the metadata itself and creates a new large object for it.
+
 To undo a deletion, run the script against the database of the service, as the database user of the service, for example:
 
 ```bash
@@ -53,7 +57,9 @@ psql -h localhost -U <service-db-user> -d <service-db> -f <script>
 ```
 
 Use the database user of the service, because the metadata of a version export is stored as a PostgreSQL large object, which is owned by the user that
-runs the script; by default, PostgreSQL does not allow other users to read it. The script runs in a single transaction; it fails without changes if any of
+runs the script; by default, PostgreSQL does not allow other users to read it. If a script was run as another user, the service cannot read the
+metadata of the restored version exports, nor delete them again, until the owner is corrected with `ALTER LARGE OBJECT <oid> OWNER TO <service-db-user>`
+(as a superuser), where `<oid>` is the value of the `metadata` column. The script runs in a single transaction; it fails without changes if any of
 the records it restores exists again in the meantime.
 
 [Data Vault Storage Root]: {{ data_vault_storage_root_url }}

@@ -45,6 +45,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 @RequiredArgsConstructor
@@ -207,8 +208,10 @@ public class DatasetApiResource implements DatasetApi {
             log.error("Failed to write restore script for dataset {}", nbn, e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity("Failed to write restore script").build();
         }
+        var largeObjectsDeleted = datasetDao.deleteMetadataLargeObjects(dataset.getDatasetVersionExports());
         datasetDao.delete(dataset);
-        log.info("Deleted dataset {} with {} version export(s); restore script: {}", nbn, dataset.getDatasetVersionExports().size(), restoreScript);
+        log.info("Deleted dataset {} with {} version export(s) and {} metadata large object(s); restore script: {}", nbn,
+            dataset.getDatasetVersionExports().size(), largeObjectsDeleted, restoreScript);
         return Response.noContent().build();
     }
 
@@ -251,6 +254,7 @@ public class DatasetApiResource implements DatasetApi {
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity("Failed to write restore script").build();
         }
 
+        var largeObjectsDeleted = datasetDao.deleteMetadataLargeObjects(List.of(datasetVersionExport));
         if (deleteDataset) {
             datasetDao.delete(dataset);
         }
@@ -258,8 +262,8 @@ public class DatasetApiResource implements DatasetApi {
             dataset.getDatasetVersionExports().remove(datasetVersionExport);
             datasetDao.save(dataset);
         }
-        log.info("Deleted version export {} {}{}; restore script: {}", nbn, ocflObjectVersion, deleteDataset ? " and its dataset" : "",
-            restoreScript);
+        log.info("Deleted version export {} {}{} and {} metadata large object(s); restore script: {}", nbn, ocflObjectVersion,
+            deleteDataset ? " and its dataset" : "", largeObjectsDeleted, restoreScript);
         return Response.noContent().build();
     }
 

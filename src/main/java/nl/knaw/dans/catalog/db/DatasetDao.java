@@ -17,12 +17,15 @@ package nl.knaw.dans.catalog.db;
 
 import io.dropwizard.hibernate.AbstractDAO;
 import nl.knaw.dans.catalog.core.Dataset;
+import nl.knaw.dans.catalog.core.DatasetVersionExport;
 import org.hibernate.SessionFactory;
 import org.hibernate.exception.ConstraintViolationException;
 
 import javax.persistence.criteria.CriteriaBuilder;
 import javax.persistence.criteria.CriteriaQuery;
 import javax.persistence.criteria.Root;
+import java.util.Collection;
+import java.util.Objects;
 import java.util.Optional;
 
 public class DatasetDao extends AbstractDAO<Dataset> {
@@ -66,5 +69,26 @@ public class DatasetDao extends AbstractDAO<Dataset> {
 
     public void delete(Dataset dataset) {
         currentSession().delete(dataset);
+    }
+
+    /**
+     * Removes the PostgreSQL large objects that hold the metadata of the given version exports. Hibernate stores the metadata (a {@code @Lob String})
+     * as a large object and the table only contains its OID, so deleting a version export leaves the large object behind, unless it is removed
+     * explicitly. Call this in the same transaction, before deleting the version exports. Only the owner of a large object (or a superuser) may
+     * remove it.
+     *
+     * @param versionExports the version exports that are about to be deleted
+     * @return the number of large objects removed
+     */
+    public int deleteMetadataLargeObjects(Collection<DatasetVersionExport> versionExports) {
+        var ids = versionExports.stream().map(DatasetVersionExport::getId).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        return currentSession()
+            .createNativeQuery("SELECT lo_unlink(metadata) FROM dataset_version_export WHERE id IN (:ids) AND metadata IS NOT NULL")
+            .setParameterList("ids", ids)
+            .list()
+            .size();
     }
 }
