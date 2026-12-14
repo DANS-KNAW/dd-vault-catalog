@@ -22,7 +22,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import nl.knaw.dans.catalog.Conversions;
 import nl.knaw.dans.catalog.api.DatasetDto;
-import nl.knaw.dans.catalog.api.DeleteResultDto;
 import nl.knaw.dans.catalog.api.VersionExportDto;
 import nl.knaw.dans.catalog.core.Dataset;
 import nl.knaw.dans.catalog.core.DatasetVersionExport;
@@ -210,7 +209,7 @@ public class DatasetApiResource implements DatasetApi {
         }
         datasetDao.delete(dataset);
         log.info("Deleted dataset {} with {} version export(s); restore script: {}", nbn, dataset.getDatasetVersionExports().size(), restoreScript);
-        return Response.ok(new DeleteResultDto().restoreScript(restoreScript.toString())).build();
+        return Response.noContent().build();
     }
 
     @Override
@@ -261,7 +260,7 @@ public class DatasetApiResource implements DatasetApi {
         }
         log.info("Deleted version export {} {}{}; restore script: {}", nbn, ocflObjectVersion, deleteDataset ? " and its dataset" : "",
             restoreScript);
-        return Response.ok(new DeleteResultDto().restoreScript(restoreScript.toString())).build();
+        return Response.noContent().build();
     }
 
     private Response deletionDisabledResponse() {

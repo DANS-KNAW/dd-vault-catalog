@@ -17,7 +17,6 @@ package nl.knaw.dans.catalog.resources;
 
 import io.dropwizard.testing.junit5.DropwizardExtensionsSupport;
 import io.dropwizard.testing.junit5.ResourceExtension;
-import nl.knaw.dans.catalog.api.DeleteResultDto;
 import nl.knaw.dans.catalog.core.Dataset;
 import nl.knaw.dans.catalog.core.DatasetVersionExport;
 import nl.knaw.dans.catalog.db.DatasetDao;
@@ -94,9 +93,8 @@ public class DatasetApiResourceDeleteTest {
 
         var response = enabled.target("/dataset/" + NBN).request().delete();
 
-        assertThat(response.getStatus()).isEqualTo(200);
-        var restoreScript = Path.of(response.readEntity(DeleteResultDto.class).getRestoreScript());
-        assertThat(restoreScript.getParent()).isEqualTo(restoreScriptsDir);
+        assertThat(response.getStatus()).isEqualTo(204);
+        var restoreScript = singleRestoreScript();
         assertThat(restoreScript.getFileName().toString()).startsWith("restore_urn_nbn_nl_ui_13-1234-5678_").endsWith(".sql");
         var sql = Files.readString(restoreScript);
         assertThat(sql).contains("INSERT INTO dataset (");
@@ -137,14 +135,22 @@ public class DatasetApiResourceDeleteTest {
 
         var response = enabled.target("/dataset/" + NBN + "/versionExport/2").request().delete();
 
-        assertThat(response.getStatus()).isEqualTo(200);
-        var restoreScript = Path.of(response.readEntity(DeleteResultDto.class).getRestoreScript());
-        assertThat(restoreScript.getFileName().toString()).startsWith("restore_urn_nbn_nl_ui_13-1234-5678_2_");
+        assertThat(response.getStatus()).isEqualTo(204);
+        var restoreScript = singleRestoreScript();
+        assertThat(restoreScript.getFileName().toString()).startsWith("restore_urn_nbn_nl_ui_13-1234-5678_2_").endsWith(".sql");
         var sql = Files.readString(restoreScript);
         assertThat(sql).doesNotContain("INSERT INTO dataset (");
         assertThat(sql).contains("INSERT INTO dataset_version_export");
         assertThat(dataset.getDatasetVersionExports()).extracting(DatasetVersionExport::getOcflObjectVersionNumber).containsExactly(1);
         verify(datasetDao).save(dataset);
+    }
+
+    private static Path singleRestoreScript() throws Exception {
+        try (var files = Files.list(restoreScriptsDir)) {
+            var scripts = files.toList();
+            assertThat(scripts).hasSize(1);
+            return scripts.get(0);
+        }
     }
 
     private static Dataset dataset(int... ocflObjectVersionNumbers) {
